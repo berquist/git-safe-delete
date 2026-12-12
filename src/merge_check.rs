@@ -24,6 +24,36 @@ pub enum MergeStatus {
 /// `git cherry` then compares its patch id with every commit on the target
 /// since the merge base.  Unrelated commits on the target, before or after
 /// the squash, do not change the result.
+///
+/// In the diagrams, `M` is the merge base of `branch` and `target`, and time
+/// goes from left to right.
+///
+/// ```text
+/// 1. Regular merge: the branch tip b2 is an ancestor of the target.
+///    `git merge-base --is-ancestor b2 target` succeeds.
+///
+///          b1---b2                  branch
+///         /       \
+///    ----M---t1----X---t2           target
+///
+/// 2. Squash merge: the target has one commit Q with all of b1 + b2, and
+///    b2 is not an ancestor of the target.
+///
+///          b1---b2                  branch
+///         /
+///    ----M---t1---Q---t2            target
+///         \
+///          S                        synthetic: tree of b2, parent M
+///
+///    diff(M, S) is b1 + b2 together, which is what a squash makes.
+///    `git cherry target S` computes the patch id of S and of each of
+///    t1, Q and t2:
+///
+///      patch-id(S) == patch-id(Q)  ->  "- S"  ->  SquashMerged
+///      no commit matches           ->  "+ S"  ->  NotMerged
+///
+///    S has no ref, so it stays a loose object until `git gc`.
+/// ```
 pub fn check(git: &Git, branch: &str, target: &str) -> Result<MergeStatus> {
     if git.is_ancestor(branch, target)? {
         return Ok(MergeStatus::RegularMerged);
