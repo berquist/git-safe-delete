@@ -30,7 +30,8 @@
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-        toolchain = fenix.packages.${system}.stable.withComponents [
+        fenixPkgs = fenix.packages.${system};
+        toolchain = fenixPkgs.stable.withComponents [
           "cargo"
           "clippy"
           "rust-analyzer"
@@ -38,6 +39,12 @@
           "rustc"
           "rustfmt"
         ];
+        # Nightly rustfmt, for the nightly-only options in rustfmt.toml.
+        # The stable `cargo fmt` runs it through RUSTFMT.  Do not put the
+        # nightly `cargo-fmt` on PATH: fenix fixes the library path of the
+        # nightly `rustfmt` binary only, so its `cargo-fmt` cannot find
+        # librustc_driver.
+        nightlyRustfmt = "${fenixPkgs.latest.rustfmt}/bin/rustfmt";
         naersk' = pkgs.callPackage naersk {
           cargo = toolchain;
           rustc = toolchain;
@@ -47,7 +54,7 @@
           mode:
           pkgs.callPackage ./package.nix {
             naersk = naersk';
-            inherit mode;
+            inherit mode nightlyRustfmt;
           };
         git-safe-delete = mkPackage "build";
       in
@@ -72,6 +79,7 @@
             pkgs.nixfmt
           ];
           RUST_SRC_PATH = "${toolchain}/lib/rustlib/src/rust/library";
+          RUSTFMT = nightlyRustfmt;
         };
 
         formatter = pkgs.nixfmt;

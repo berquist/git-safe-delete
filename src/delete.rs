@@ -1,11 +1,12 @@
 //! The local and remote deletion flows.
 
+use anyhow::{Result, anyhow, bail};
+
 use crate::{
     cli::Cli,
     git::Git,
     merge_check::{self, MergeStatus},
 };
-use anyhow::{Result, anyhow, bail};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {

@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
 use tempfile::TempDir;
 
 /// Environment variables that could point git somewhere else.

@@ -1,5 +1,6 @@
-use clap::Parser;
 use std::path::PathBuf;
+
+use clap::Parser;
 
 /// Delete a branch only if it is merged (regular or squash) into HEAD, or,
 /// with --remote, into the remote's default branch.

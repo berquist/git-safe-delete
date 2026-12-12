@@ -1,8 +1,9 @@
 //! Is a branch already merged into a target, by a regular merge or by a
 //! squash merge?
 
-use crate::git::Git;
 use anyhow::Result;
+
+use crate::git::Git;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergeStatus {

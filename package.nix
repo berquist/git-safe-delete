@@ -4,7 +4,12 @@
   git,
   # naersk's mode: "build" for the package, "clippy" or "fmt" for a check.
   mode ? "build",
+  # Path of a nightly rustfmt binary, for the nightly-only options in
+  # rustfmt.toml.  Used by the "fmt" mode only.
+  nightlyRustfmt ? null,
 }:
+
+assert mode == "fmt" -> nightlyRustfmt != null;
 
 naersk.buildPackage {
   inherit mode;
@@ -14,6 +19,7 @@ naersk.buildPackage {
     fileset = lib.fileset.unions [
       ./Cargo.toml
       ./Cargo.lock
+      ./rustfmt.toml
       ./src
       ./tests
     ];
@@ -29,6 +35,9 @@ naersk.buildPackage {
 
   # Lint the tests too, as `cargo clippy --all-targets` does.
   cargoBuildOptions = opts: opts ++ lib.optional (mode == "clippy") "--all-targets";
+
+  # The stable `cargo fmt` runs the formatter that RUSTFMT names.
+  RUSTFMT = if mode == "fmt" then nightlyRustfmt else null;
 
   meta = {
     description = "Delete a git branch only if it is merged into HEAD (or a remote's default branch), including squash merges";

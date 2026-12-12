@@ -1,11 +1,12 @@
 //! Thin wrapper around the `git` binary.  Every call passes an argv array,
 //! never a shell string.
 
-use anyhow::{Context, Result, anyhow, bail};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
+
+use anyhow::{Context, Result, anyhow, bail};
 
 /// Identity for the synthetic commit that the squash check makes.  The
 /// commit is never referenced, so the values do not matter, but

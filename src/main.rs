@@ -1,9 +1,10 @@
+use std::process::ExitCode;
+
 use clap::Parser;
 use git_safe_delete::{
     cli::Cli,
     delete::{self, Outcome},
 };
-use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
