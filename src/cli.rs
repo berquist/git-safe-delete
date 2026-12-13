@@ -21,6 +21,10 @@ pub struct Cli {
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
+    /// Print each git command to stderr before it runs.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+
     /// The branch name (for example `feature`, not `origin/feature`).
     pub branch: String,
 }

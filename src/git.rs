@@ -21,21 +21,50 @@ const SYNTHETIC_IDENTITY: [(&str, &str); 4] = [
 #[derive(Debug, Clone)]
 pub struct Git {
     dir: PathBuf,
+    verbose: bool,
 }
 
 impl Git {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            verbose: false,
+        }
+    }
+
+    /// Print each git command to stderr before it runs, as `set -x` does.
+    pub fn verbose(mut self, verbose: bool) -> Self {
+        self.verbose = verbose;
+        self
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    fn command(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
+        if self.verbose {
+            eprintln!("+ {}", self.trace(args, env));
+        }
         let mut cmd = Command::new("git");
         cmd.arg("-C").arg(&self.dir).args(args);
+        cmd.envs(env.iter().copied());
         cmd
+    }
+
+    /// The command line as a shell would take it, for `--verbose`.
+    fn trace(&self, args: &[&str], env: &[(&str, &str)]) -> String {
+        let dir = self.dir.to_string_lossy();
+        env.iter()
+            .map(|(name, value)| format!("{name}={}", shell_quote(value)))
+            .chain(["git", "-C"].map(str::to_owned))
+            .chain(
+                std::iter::once(dir.as_ref())
+                    .chain(args.iter().copied())
+                    .map(shell_quote),
+            )
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn describe(args: &[&str]) -> String {
@@ -44,8 +73,8 @@ impl Git {
 
     /// Run git and capture its output, whatever the exit code.
     fn exec(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Output> {
-        let mut cmd = self.command(args);
-        cmd.envs(env.iter().copied()).stdin(Stdio::null());
+        let mut cmd = self.command(args, env);
+        cmd.stdin(Stdio::null());
         cmd.output()
             .with_context(|| format!("cannot run `{}`", Self::describe(args)))
     }
@@ -96,7 +125,7 @@ impl Git {
     /// can answer credential prompts (fetch, push).
     fn run_attached(&self, args: &[&str]) -> Result<()> {
         let status = self
-            .command(args)
+            .command(args, &[])
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .status()
@@ -215,6 +244,19 @@ impl Git {
     pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
         let refname = format!("refs/heads/{branch}");
         self.run_attached(&["push", remote, "--delete", &refname])
+    }
+}
+
+/// `word` quoted for a POSIX shell, when it needs quotes.
+fn shell_quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "%+,-./:=@^_".contains(c));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
     }
 }
 
@@ -361,6 +403,35 @@ mod tests {
         assert_eq!(
             parse_worktree_with_branch("branch refs/heads/feature\0\0", "refs/heads/feature"),
             None
+        );
+    }
+
+    #[test]
+    fn shell_quote_leaves_plain_words() {
+        assert_eq!(shell_quote("refs/heads/feature"), "refs/heads/feature");
+        assert_eq!(
+            shell_quote("--format=%(upstream)"),
+            "'--format=%(upstream)'"
+        );
+        assert_eq!(shell_quote("HEAD^{tree}"), "'HEAD^{tree}'");
+    }
+
+    #[test]
+    fn shell_quote_quotes_spaces_quotes_and_empty() {
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote(""), "''");
+    }
+
+    #[test]
+    fn trace_shows_dir_env_and_args() {
+        let git = Git::new("/my repo");
+        assert_eq!(
+            git.trace(
+                &["branch", "-d", "feature"],
+                &[("GIT_AUTHOR_NAME", "git-safe-delete")]
+            ),
+            "GIT_AUTHOR_NAME=git-safe-delete git -C '/my repo' branch -d feature"
         );
     }
 

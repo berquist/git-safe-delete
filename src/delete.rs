@@ -16,7 +16,7 @@ pub enum Outcome {
 }
 
 pub fn run(cli: &Cli) -> Result<Outcome> {
-    let git = Git::new(&cli.dir);
+    let git = Git::new(&cli.dir).verbose(cli.verbose);
     let branch = cli.branch.as_str();
     if !git.is_valid_branch_name(branch)? {
         bail!("'{branch}' is not a valid branch name");
