@@ -5,7 +5,7 @@ use clap::Parser;
 /// Delete a branch only if it is merged (regular or squash) into HEAD, or,
 /// with --remote, into the remote's default branch.
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command(version, about, after_long_help = "Needs git 2.43 or later.")]
 pub struct Cli {
     /// Run as if git was started in <PATH>.
     #[arg(short = 'C', value_name = "PATH", default_value = ".")]

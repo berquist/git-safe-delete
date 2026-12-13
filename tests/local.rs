@@ -102,7 +102,20 @@ fn squash_merged_branch_is_deleted() {
 }
 
 #[test]
+fn squash_merged_branch_is_deleted_in_sha256_repo() {
+    assert_both(
+        || squash_scenario(Format::Sha256),
+        "feature",
+        true,
+        "(squash-merged into HEAD)",
+    );
+}
+
+#[test]
 fn squash_merged_branch_is_deleted_in_sha256_reftable_repo() {
+    if !Format::Sha256Reftable.check_supported() {
+        return;
+    }
     assert_both(
         || squash_scenario(Format::Sha256Reftable),
         "feature",

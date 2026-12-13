@@ -115,7 +115,20 @@ fn squash_merged_remote_branch_is_deleted() {
 }
 
 #[test]
+fn squash_merged_remote_branch_is_deleted_in_sha256_repo() {
+    assert_both(
+        || squash_scenario("main", Format::Sha256),
+        "feature",
+        true,
+        "(squash-merged into origin/main)",
+    );
+}
+
+#[test]
 fn squash_merged_remote_branch_is_deleted_in_sha256_reftable_repo() {
+    if !Format::Sha256Reftable.check_supported() {
+        return;
+    }
     assert_both(
         || squash_scenario("main", Format::Sha256Reftable),
         "feature",

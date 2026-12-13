@@ -81,7 +81,9 @@ pub fn bin(dir: &Path) -> assert_cmd::Command {
 #[derive(Debug, Clone, Copy)]
 pub enum Format {
     Default,
-    /// SHA-256 objects and reftable refs.
+    /// SHA-256 objects.
+    Sha256,
+    /// SHA-256 objects and reftable refs.  Needs git 2.45 or later.
     Sha256Reftable,
 }
 
@@ -89,8 +91,32 @@ impl Format {
     fn init_args(self) -> &'static [&'static str] {
         match self {
             Format::Default => &[],
+            Format::Sha256 => &["--object-format=sha256"],
             Format::Sha256Reftable => &["--object-format=sha256", "--ref-format=reftable"],
         }
+    }
+
+    /// Can the git on PATH make a repository in this format?  The minimum
+    /// supported git (2.43) has no reftable.
+    pub fn is_supported(self) -> bool {
+        let tmp = TempDir::new().expect("cannot make temp dir");
+        let mut cmd = Command::new("git");
+        cmd.arg("init")
+            .arg("--quiet")
+            .args(self.init_args())
+            .arg(tmp.path());
+        isolate(&mut cmd);
+        cmd.output().expect("cannot run git").status.success()
+    }
+
+    /// For a test in this format: true, or false after a note on stderr
+    /// that the test is skipped.
+    pub fn check_supported(self) -> bool {
+        let supported = self.is_supported();
+        if !supported {
+            eprintln!("skipped: this git cannot make a {self:?} repository");
+        }
+        supported
     }
 }
 

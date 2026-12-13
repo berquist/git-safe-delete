@@ -30,8 +30,9 @@ naersk.buildPackage {
   doCheck = mode == "build";
 
   # The integration tests drive the real git binary against scratch
-  # repositories.  At run time git comes from the user's PATH, so that
-  # their own git configuration and credential helpers apply.
+  # repositories.  The flake passes the oldest supported git here.  At run
+  # time git comes from the user's PATH, so that their own git
+  # configuration and credential helpers apply.
   nativeBuildInputs = [
     git
     installShellFiles

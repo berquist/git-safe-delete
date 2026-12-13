@@ -3,6 +3,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The nixpkgs with git 2.43.1, the oldest git that git-safe-delete
+    # supports (RHEL 8).  The package tests run with it.
+    nixpkgs-git-min.url = "github:NixOS/nixpkgs/336eda0d07dc5e2be1f923990ad9fdb6bc8e28e3";
     systems.url = "github:nix-systems/default";
     flake-utils = {
       url = "github:numtide/flake-utils";
@@ -21,6 +24,7 @@
   outputs =
     {
       nixpkgs,
+      nixpkgs-git-min,
       flake-utils,
       fenix,
       naersk,
@@ -30,6 +34,7 @@
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
+        gitMin = nixpkgs-git-min.legacyPackages.${system}.git;
         fenixPkgs = fenix.packages.${system};
         toolchain = fenixPkgs.stable.withComponents [
           "cargo"
@@ -54,6 +59,9 @@
           mode:
           pkgs.callPackage ./package.nix {
             naersk = naersk';
+            git =
+              assert pkgs.lib.versions.majorMinor gitMin.version == "2.43";
+              gitMin;
             inherit mode nightlyRustfmt;
           };
         git-safe-delete = mkPackage "build";
