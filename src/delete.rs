@@ -63,20 +63,29 @@ pub fn run(cli: &Cli) -> Result<Outcome> {
         Some(spec) => Some(spec.clone()),
         None => git.config(INTO_CONFIG_KEY)?.filter(|spec| !spec.is_empty()),
     };
-    let into = into.map(|spec| resolve_into(&git, &spec)).transpose()?;
+    // Run `git remote` only once, and only when --remote or --into needs it.
+    let needs_remotes = cli.remote.is_some() || into.as_deref().is_some_and(|spec| spec != "HEAD");
+    let remotes = if needs_remotes {
+        git.remotes()?
+    } else {
+        Vec::new()
+    };
+    let into = into
+        .map(|spec| resolve_into(&git, &remotes, &spec))
+        .transpose()?;
     match &cli.remote {
         None => run_local(&git, branch, into, cli.dry_run),
-        Some(remote) => run_remote(&git, remote, branch, into, cli.dry_run),
+        Some(remote) => run_remote(&git, &remotes, remote, branch, into, cli.dry_run),
     }
 }
 
 /// The target for an `--into` value: `<remote>/<branch>` when it starts
 /// with the name of a remote, else a local branch, or HEAD.
-fn resolve_into(git: &Git, spec: &str) -> Result<Target> {
+fn resolve_into(git: &Git, remotes: &[String], spec: &str) -> Result<Target> {
     if spec == "HEAD" {
         return Ok(Target::head());
     }
-    if let Some((remote, branch)) = split_remote_branch(&git.remotes()?, spec) {
+    if let Some((remote, branch)) = split_remote_branch(remotes, spec) {
         return Ok(Target::remote_branch(remote, branch));
     }
     if git.is_valid_branch_name(spec)? {
@@ -200,12 +209,13 @@ fn run_local(git: &Git, branch: &str, into: Option<Target>, dry_run: bool) -> Re
 
 fn run_remote(
     git: &Git,
+    remotes: &[String],
     remote: &str,
     branch: &str,
     into: Option<Target>,
     dry_run: bool,
 ) -> Result<Outcome> {
-    if !git.remote_exists(remote)? {
+    if !remotes.iter().any(|name| name == remote) {
         bail!("remote '{remote}' does not exist");
     }
     // Fetch also in a dry run: it changes only remote-tracking refs, and

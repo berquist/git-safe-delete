@@ -209,3 +209,26 @@ fn missing_target_is_an_error() {
             "is not <remote>/<branch>, a local branch, or HEAD",
         ));
 }
+
+#[test]
+fn git_remote_runs_once() {
+    let repo = fork();
+    let dir = repo.work.to_str().unwrap();
+    let out = repo
+        .bin()
+        .args([
+            "-v",
+            "-n",
+            "--remote",
+            "origin",
+            "--into",
+            "upstream/devel",
+            "feature",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let line = format!("+ git -C {dir} remote");
+    assert_eq!(stderr.lines().filter(|l| *l == line).count(), 1, "{stderr}");
+}
