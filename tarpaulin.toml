@@ -1,0 +1,11 @@
+# cargo-tarpaulin settings, for `just coverage`.
+
+[coverage]
+# The llvm engine also counts the code that runs in child processes, so the
+# integration tests that start the binary count for src/main.rs and the rest.
+engine = "Llvm"
+# Build in a separate directory, so the coverage build (other RUSTFLAGS)
+# does not replace the normal build in target/debug.
+target-dir = "target/tarpaulin-build"
+output-dir = "target/tarpaulin"
+out = ["Html", "Lcov", "Stdout"]

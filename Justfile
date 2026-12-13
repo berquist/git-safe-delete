@@ -27,6 +27,12 @@ check-fmt:
 fmt:
     cargo fmt
 
+# cargo-tarpaulin reads its settings from tarpaulin.toml.
+
+# Measure the test coverage.  Report: target/tarpaulin/tarpaulin-report.html.
+coverage:
+    cargo tarpaulin
+
 # Build the API documentation.
 doc:
     cargo doc --no-deps

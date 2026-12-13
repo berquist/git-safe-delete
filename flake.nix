@@ -83,6 +83,7 @@
         devShells.default = pkgs.mkShell {
           packages = [
             toolchain
+            pkgs.cargo-tarpaulin
             pkgs.git
             pkgs.nixfmt
           ];
