@@ -1,6 +1,6 @@
 //! The local and remote deletion flows.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::{
     cli::Cli,
@@ -51,10 +51,11 @@ impl Target {
     }
 }
 
-pub fn run(cli: &Cli) -> Result<Outcome> {
+pub fn run(cli: &Cli) -> Result<Vec<Result<Outcome>>> {
     let git = Git::new(&cli.dir).verbose(cli.verbose);
-    let branch = cli.branch.as_str();
-    if !git.is_valid_branch_name(branch)? {
+    if let Some(branch) = &cli.branch
+        && !git.is_valid_branch_name(branch)?
+    {
         bail!("'{branch}' is not a valid branch name");
     }
     // An empty value in the config means "not set", so that a repository
@@ -73,10 +74,91 @@ pub fn run(cli: &Cli) -> Result<Outcome> {
     let into = into
         .map(|spec| resolve_into(&git, &remotes, &spec))
         .transpose()?;
-    match &cli.remote {
-        None => run_local(&git, branch, into, cli.dry_run),
-        Some(remote) => run_remote(&git, &remotes, remote, branch, into, cli.dry_run),
-    }
+
+    let plans: Vec<Result<Plan>>;
+    let results = match &cli.remote {
+        None => {
+            let local = Local::new(&git, into)?;
+            let branches = match &cli.branch {
+                Some(branch) => vec![branch.clone()],
+                None => local_branch_names(&git.refs_under("refs/heads/")?),
+            };
+            plans = plan_each(&branches, cli.all, |branch| local.plan(branch));
+            local.execute(plans, cli.dry_run)
+        }
+        Some(remote) => {
+            let ctx = Remote::new(&git, &remotes, remote, into)?;
+            let branches = match &cli.branch {
+                Some(branch) => vec![branch.clone()],
+                None => remote_branch_names(
+                    remote,
+                    &remotes,
+                    &git.refs_under(&format!("refs/remotes/{remote}/"))?,
+                ),
+            };
+            plans = plan_each(&branches, cli.all, |branch| ctx.plan(branch));
+            ctx.execute(plans, cli.dry_run)
+        }
+    };
+    Ok(results)
+}
+
+/// What to do with one branch, after its checks.
+#[derive(Debug)]
+enum Plan {
+    /// Delete the branch.  `what` names it and says how it is merged, and
+    /// `force` says if a local branch needs `git branch -D`.
+    Delete {
+        branch: String,
+        what: String,
+        force: bool,
+    },
+    Refuse(String),
+}
+
+/// Make a plan for each branch.  With --all, an error names the branch,
+/// because the message alone may not.
+fn plan_each(
+    branches: &[String],
+    all: bool,
+    plan: impl Fn(&str) -> Result<Plan>,
+) -> Vec<Result<Plan>> {
+    branches
+        .iter()
+        .map(|branch| {
+            let result = plan(branch);
+            if all {
+                result.with_context(|| format!("branch '{branch}'"))
+            } else {
+                result
+            }
+        })
+        .collect()
+}
+
+/// The names of the local branches, from the full ref names.
+fn local_branch_names(refs: &[String]) -> Vec<String> {
+    refs.iter()
+        .filter_map(|refname| refname.strip_prefix("refs/heads/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The names of the branches of `remote`, from the full ref names under
+/// `refs/remotes/<remote>/`.  Leave out the `HEAD` symref, and the refs of a
+/// remote whose name starts with `<remote>/` (for `origin`, the refs of a
+/// remote `origin/fork`).
+fn remote_branch_names(remote: &str, remotes: &[String], refs: &[String]) -> Vec<String> {
+    let prefix = format!("refs/remotes/{remote}/");
+    refs.iter()
+        .filter_map(|refname| refname.strip_prefix(&prefix))
+        .filter(|&branch| {
+            branch != "HEAD"
+                && split_remote_branch(remotes, &format!("{remote}/{branch}"))
+                    == Some((remote, branch))
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The target for an `--into` value: `<remote>/<branch>` when it starts
@@ -119,21 +201,9 @@ fn describe(status: MergeStatus, target: &str) -> String {
     }
 }
 
-/// Print-or-do for the final, destructive step.
-fn act(
-    dry_run: bool,
-    what: String,
-    command: String,
-    delete: impl FnOnce() -> Result<()>,
-) -> Result<Outcome> {
-    if dry_run {
-        Ok(Outcome::WouldDelete(format!(
-            "dry run: would delete {what}: {command}"
-        )))
-    } else {
-        delete()?;
-        Ok(Outcome::Deleted(format!("deleted {what}")))
-    }
+/// The dry-run message for a planned deletion.
+fn would_delete(what: &str, command: &str) -> Outcome {
+    Outcome::WouldDelete(format!("dry run: would delete {what}: {command}"))
 }
 
 /// Make sure that the target exists, after a fetch of its remote unless
@@ -154,108 +224,211 @@ fn prepare_target(git: &Git, target: &Target, fetched: Option<&str>) -> Result<(
     Ok(())
 }
 
-fn run_local(git: &Git, branch: &str, into: Option<Target>, dry_run: bool) -> Result<Outcome> {
-    let refname = format!("refs/heads/{branch}");
-    if git.resolve_commit(&refname)?.is_none() {
-        bail!("branch '{branch}' not found");
-    }
-    if let Some(path) = git.worktree_with_branch(&refname)? {
-        return Ok(Outcome::Refused(format!(
-            "branch '{branch}' is checked out at '{}'",
-            path.display()
-        )));
-    }
-    let target = into.unwrap_or_else(Target::head);
-    prepare_target(git, &target, None)?;
-    if target.refname == refname {
-        return Ok(Outcome::Refused(format!(
-            "branch '{branch}' is the branch to check against"
-        )));
+/// The checks for local branches, against one target.
+struct Local<'a> {
+    git: &'a Git,
+    target: Target,
+}
+
+impl<'a> Local<'a> {
+    fn new(git: &'a Git, into: Option<Target>) -> Result<Self> {
+        let target = into.unwrap_or_else(Target::head);
+        prepare_target(git, &target, None)?;
+        Ok(Self { git, target })
     }
 
-    let status = merge_check::check(git, &refname, &target.refname)?;
-    let what = format!("branch '{branch}' ({})", describe(status, &target.display));
-    match status {
-        MergeStatus::NotMerged => Ok(Outcome::Refused(format!(
-            "branch '{branch}' is not merged into {} (no regular, squash or rebase merge found)",
-            target.display
-        ))),
-        MergeStatus::RegularMerged if target.is_head() => {
-            // `git branch -d` checks the upstream, not HEAD, when the branch
-            // has one.  Make the same check here, so a dry run gives the
-            // same answer as a real run.
-            if let Some((upstream, short)) = git.upstream_of(&refname)?
-                && git.resolve_commit(&upstream)?.is_some()
-                && !git.is_ancestor(&refname, &upstream)?
-            {
-                return Ok(Outcome::Refused(format!(
-                    "branch '{branch}' is merged into HEAD but not into its upstream '{short}', so `git branch -d` would refuse it"
+    fn plan(&self, branch: &str) -> Result<Plan> {
+        let git = self.git;
+        let target = &self.target;
+        let refname = format!("refs/heads/{branch}");
+        if git.resolve_commit(&refname)?.is_none() {
+            bail!("branch '{branch}' not found");
+        }
+        if let Some(path) = git.worktree_with_branch(&refname)? {
+            return Ok(Plan::Refuse(format!(
+                "branch '{branch}' is checked out at '{}'",
+                path.display()
+            )));
+        }
+        if target.refname == refname {
+            return Ok(Plan::Refuse(format!(
+                "branch '{branch}' is the branch to check against"
+            )));
+        }
+
+        let status = merge_check::check(git, &refname, &target.refname)?;
+        let what = format!("branch '{branch}' ({})", describe(status, &target.display));
+        let force = match status {
+            MergeStatus::NotMerged => {
+                return Ok(Plan::Refuse(format!(
+                    "branch '{branch}' is not merged into {} (no regular, squash or rebase merge found)",
+                    target.display
                 )));
             }
-            act(dry_run, what, format!("git branch -d {branch}"), || {
-                git.delete_local_branch(branch, false)
+            MergeStatus::RegularMerged if target.is_head() => {
+                // `git branch -d` checks the upstream, not HEAD, when the
+                // branch has one.  Make the same check here, so a dry run
+                // gives the same answer as a real run.
+                if let Some((upstream, short)) = git.upstream_of(&refname)?
+                    && git.resolve_commit(&upstream)?.is_some()
+                    && !git.is_ancestor(&refname, &upstream)?
+                {
+                    return Ok(Plan::Refuse(format!(
+                        "branch '{branch}' is merged into HEAD but not into its upstream '{short}', so `git branch -d` would refuse it"
+                    )));
+                }
+                false
+            }
+            // `git branch -d` does not know about squash and rebase merges,
+            // and it checks HEAD or the upstream, not the --into target.
+            // The check above is the proof, so force it.
+            MergeStatus::RegularMerged | MergeStatus::SquashMerged | MergeStatus::RebaseMerged => {
+                true
+            }
+        };
+        Ok(Plan::Delete {
+            branch: branch.to_owned(),
+            what,
+            force,
+        })
+    }
+
+    fn execute(&self, plans: Vec<Result<Plan>>, dry_run: bool) -> Vec<Result<Outcome>> {
+        plans
+            .into_iter()
+            .map(|plan| match plan? {
+                Plan::Refuse(msg) => Ok(Outcome::Refused(msg)),
+                Plan::Delete {
+                    branch,
+                    what,
+                    force,
+                } => {
+                    if dry_run {
+                        let flag = if force { "-D" } else { "-d" };
+                        Ok(would_delete(&what, &format!("git branch {flag} {branch}")))
+                    } else {
+                        self.git.delete_local_branch(&branch, force)?;
+                        Ok(Outcome::Deleted(format!("deleted {what}")))
+                    }
+                }
             })
-        }
-        // `git branch -d` does not know about squash and rebase merges, and
-        // it checks HEAD or the upstream, not the --into target.  The check
-        // above is the proof, so force it.
-        MergeStatus::RegularMerged | MergeStatus::SquashMerged | MergeStatus::RebaseMerged => {
-            act(dry_run, what, format!("git branch -D {branch}"), || {
-                git.delete_local_branch(branch, true)
-            })
-        }
+            .collect()
     }
 }
 
-fn run_remote(
-    git: &Git,
-    remotes: &[String],
-    remote: &str,
-    branch: &str,
-    into: Option<Target>,
-    dry_run: bool,
-) -> Result<Outcome> {
-    if !remotes.iter().any(|name| name == remote) {
-        bail!("remote '{remote}' does not exist");
-    }
-    // Fetch also in a dry run: it changes only remote-tracking refs, and
-    // without it the answer can be out of date.
-    git.fetch_prune(remote)?;
+/// The checks for the branches of one remote, against one target.
+struct Remote<'a> {
+    git: &'a Git,
+    remote: &'a str,
+    default: String,
+    target: Target,
+}
 
-    // Find the default branch also with --into: it must never be deleted.
-    let default = git.default_branch(remote)?;
-    let branch_ref = format!("refs/remotes/{remote}/{branch}");
-    if git.resolve_commit(&branch_ref)?.is_none() {
-        bail!("branch '{branch}' not found on remote '{remote}'");
-    }
-    if branch == default {
-        return Ok(Outcome::Refused(format!(
-            "'{branch}' is the default branch of remote '{remote}'"
-        )));
-    }
-    let target = into.unwrap_or_else(|| Target::remote_branch(remote, &default));
-    prepare_target(git, &target, Some(remote))?;
-    if target.refname == branch_ref {
-        return Ok(Outcome::Refused(format!(
-            "branch '{remote}/{branch}' is the branch to check against"
-        )));
+impl<'a> Remote<'a> {
+    fn new(
+        git: &'a Git,
+        remotes: &[String],
+        remote: &'a str,
+        into: Option<Target>,
+    ) -> Result<Self> {
+        if !remotes.iter().any(|name| name == remote) {
+            bail!("remote '{remote}' does not exist");
+        }
+        // Fetch also in a dry run: it changes only remote-tracking refs, and
+        // without it the answer can be out of date.
+        git.fetch_prune(remote)?;
+        // Find the default branch also with --into: it must never be
+        // deleted.
+        let default = git.default_branch(remote)?;
+        let target = into.unwrap_or_else(|| Target::remote_branch(remote, &default));
+        prepare_target(git, &target, Some(remote))?;
+        Ok(Self {
+            git,
+            remote,
+            default,
+            target,
+        })
     }
 
-    let status = merge_check::check(git, &branch_ref, &target.refname)?;
-    match status {
-        MergeStatus::NotMerged => Ok(Outcome::Refused(format!(
-            "branch '{remote}/{branch}' is not merged into {} (no regular, squash or rebase merge found)",
-            target.display
-        ))),
-        MergeStatus::RegularMerged | MergeStatus::SquashMerged | MergeStatus::RebaseMerged => act(
-            dry_run,
-            format!(
-                "branch '{branch}' on remote '{remote}' ({})",
-                describe(status, &target.display)
-            ),
-            format!("git push {remote} --delete refs/heads/{branch}"),
-            || git.delete_remote_branch(remote, branch),
-        ),
+    fn plan(&self, branch: &str) -> Result<Plan> {
+        let remote = self.remote;
+        let target = &self.target;
+        let branch_ref = format!("refs/remotes/{remote}/{branch}");
+        if self.git.resolve_commit(&branch_ref)?.is_none() {
+            bail!("branch '{branch}' not found on remote '{remote}'");
+        }
+        if branch == self.default {
+            return Ok(Plan::Refuse(format!(
+                "'{branch}' is the default branch of remote '{remote}'"
+            )));
+        }
+        if target.refname == branch_ref {
+            return Ok(Plan::Refuse(format!(
+                "branch '{remote}/{branch}' is the branch to check against"
+            )));
+        }
+
+        let status = merge_check::check(self.git, &branch_ref, &target.refname)?;
+        Ok(match status {
+            MergeStatus::NotMerged => Plan::Refuse(format!(
+                "branch '{remote}/{branch}' is not merged into {} (no regular, squash or rebase merge found)",
+                target.display
+            )),
+            MergeStatus::RegularMerged | MergeStatus::SquashMerged | MergeStatus::RebaseMerged => {
+                Plan::Delete {
+                    branch: branch.to_owned(),
+                    what: format!(
+                        "branch '{branch}' on remote '{remote}' ({})",
+                        describe(status, &target.display)
+                    ),
+                    force: false,
+                }
+            }
+        })
+    }
+
+    /// Delete all planned branches with one `git push`.
+    fn execute(&self, plans: Vec<Result<Plan>>, dry_run: bool) -> Vec<Result<Outcome>> {
+        let remote = self.remote;
+        let branches: Vec<&str> = plans
+            .iter()
+            .filter_map(|plan| match plan {
+                Ok(Plan::Delete { branch, .. }) => Some(branch.as_str()),
+                _ => None,
+            })
+            .collect();
+        // git push prints which refs it deleted, so after a failure the
+        // user can see which deletions went through.
+        let pushed = if dry_run || branches.is_empty() {
+            Ok(())
+        } else {
+            self.git
+                .delete_remote_branches(remote, &branches)
+                .map_err(|err| {
+                    format!(
+                        "{err:#} (the output of `git push` above shows which branches it deleted)"
+                    )
+                })
+        };
+        plans
+            .into_iter()
+            .map(|plan| match plan? {
+                Plan::Refuse(msg) => Ok(Outcome::Refused(msg)),
+                Plan::Delete { branch, what, .. } => {
+                    if dry_run {
+                        Ok(would_delete(
+                            &what,
+                            &format!("git push {remote} --delete refs/heads/{branch}"),
+                        ))
+                    } else {
+                        match &pushed {
+                            Ok(()) => Ok(Outcome::Deleted(format!("deleted {what}"))),
+                            Err(err) => Err(anyhow!("cannot delete {what}: {err}")),
+                        }
+                    }
+                }
+            })
+            .collect()
     }
 }
 
@@ -289,6 +462,41 @@ mod tests {
         assert_eq!(split_remote_branch(&remotes, "origin"), None);
         // "origin" is a prefix of "origin-fork", but not a path prefix.
         assert_eq!(split_remote_branch(&remotes, "origin-fork/devel"), None);
+    }
+
+    fn refs(names: &[&str]) -> Vec<String> {
+        names.iter().map(|&name| name.to_owned()).collect()
+    }
+
+    #[test]
+    fn local_branch_names_drop_the_prefix() {
+        assert_eq!(
+            local_branch_names(&refs(&["refs/heads/main", "refs/heads/feature/x"])),
+            ["main", "feature/x"]
+        );
+        assert!(local_branch_names(&[]).is_empty());
+    }
+
+    #[test]
+    fn remote_branch_names_leave_out_head() {
+        let remotes = names(&["origin"]);
+        let all = refs(&[
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/feature/x",
+        ]);
+        assert_eq!(
+            remote_branch_names("origin", &remotes, &all),
+            ["main", "feature/x"]
+        );
+    }
+
+    #[test]
+    fn remote_branch_names_leave_out_a_longer_remote() {
+        let remotes = names(&["up", "up/stream"]);
+        let all = refs(&["refs/remotes/up/devel", "refs/remotes/up/stream/main"]);
+        assert_eq!(remote_branch_names("up", &remotes, &all), ["devel"]);
+        assert_eq!(remote_branch_names("up/stream", &remotes, &all), ["main"]);
     }
 
     #[test]

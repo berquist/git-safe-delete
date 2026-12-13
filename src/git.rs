@@ -247,9 +247,22 @@ impl Git {
         self.run(&["branch", flag, branch]).map(drop)
     }
 
-    pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
-        let refname = format!("refs/heads/{branch}");
-        self.run_attached(&["push", remote, "--delete", &refname])
+    /// Delete branches on `remote` with one `git push`, so that the user
+    /// gives credentials only once.
+    pub fn delete_remote_branches(&self, remote: &str, branches: &[&str]) -> Result<()> {
+        let refnames: Vec<String> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
+        let mut args = vec!["push", remote, "--delete"];
+        args.extend(refnames.iter().map(String::as_str));
+        self.run_attached(&args)
+    }
+
+    /// The full names of all refs under `prefix`, such as `refs/heads/`.
+    pub fn refs_under(&self, prefix: &str) -> Result<Vec<String>> {
+        Ok(self
+            .run(&["for-each-ref", "--format=%(refname)", prefix])?
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 }
 

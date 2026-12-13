@@ -1,11 +1,16 @@
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{ArgGroup, Parser};
 
 /// Delete a branch only if it is merged (regular or squash) into HEAD, or,
 /// with --remote, into the remote's default branch.
 #[derive(Debug, Parser)]
-#[command(version, about, after_long_help = "Needs git 2.43 or later.")]
+#[command(
+    version,
+    about,
+    after_long_help = "Needs git 2.43 or later.",
+    group(ArgGroup::new("which").required(true).args(["branch", "all"])),
+)]
 pub struct Cli {
     /// Run as if git was started in <PATH>.
     #[arg(short = 'C', value_name = "PATH", default_value = ".")]
@@ -32,6 +37,12 @@ pub struct Cli {
     #[arg(short = 'v', long)]
     pub verbose: bool,
 
+    /// Check every local branch (or, with --remote, every branch on the
+    /// remote) instead of one, and delete each one that is merged.  Use it
+    /// with --dry-run first to see the list.
+    #[arg(long)]
+    pub all: bool,
+
     /// The branch name (for example `feature`, not `origin/feature`).
-    pub branch: String,
+    pub branch: Option<String>,
 }

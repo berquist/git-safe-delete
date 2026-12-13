@@ -19,19 +19,34 @@ fn main() -> ExitCode {
     }
 
     let cli = Cli::parse();
-    match delete::run(&cli) {
-        Ok(Outcome::Deleted(msg) | Outcome::WouldDelete(msg)) => {
-            println!("{msg}");
-            ExitCode::SUCCESS
-        }
-        Ok(Outcome::Refused(msg)) => {
-            eprintln!("refusing: {msg}");
-            ExitCode::FAILURE
-        }
+    let results = match delete::run(&cli) {
+        Ok(results) => results,
         Err(err) => {
             eprintln!("error: {err:#}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+    };
+    // With --all, a branch that is not merged is a normal result, not a
+    // failure.
+    let mut failed = false;
+    for result in results {
+        match result {
+            Ok(Outcome::Deleted(msg) | Outcome::WouldDelete(msg)) => println!("{msg}"),
+            Ok(Outcome::Refused(msg)) if cli.all => println!("keeping: {msg}"),
+            Ok(Outcome::Refused(msg)) => {
+                eprintln!("refusing: {msg}");
+                failed = true;
+            }
+            Err(err) => {
+                eprintln!("error: {err:#}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
