@@ -64,3 +64,24 @@ fn default_branch_falls_back_to_set_head() {
     assert_eq!(git.default_branch("origin").unwrap(), "trunk");
     assert!(common::has_ref(&repo.work, "refs/remotes/origin/HEAD"));
 }
+
+#[test]
+fn rebase_merge_of_several_commits() {
+    let repo = Repo::new("main");
+    repo.feature_branch("main", "feature");
+    repo.commit("a.txt", "a\n", "Before");
+    repo.rebase_merge("feature");
+    repo.commit("b.txt", "b\n", "After");
+    assert_eq!(status(&repo, "feature", "main"), MergeStatus::RebaseMerged);
+}
+
+#[test]
+fn one_commit_rebase_merge_is_found_by_the_squash_check() {
+    let repo = Repo::new("main");
+    repo.new_branch("feature");
+    repo.commit("feature.txt", "one\n", "Only commit");
+    repo.checkout("main");
+    repo.commit("a.txt", "a\n", "Before");
+    repo.rebase_merge("feature");
+    assert_eq!(status(&repo, "feature", "main"), MergeStatus::SquashMerged);
+}

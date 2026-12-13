@@ -1,5 +1,5 @@
-//! Is a branch already merged into a target, by a regular merge or by a
-//! squash merge?
+//! Is a branch already merged into a target, by a regular merge, a squash
+//! merge or a rebase merge?
 
 use anyhow::Result;
 
@@ -14,6 +14,9 @@ pub enum MergeStatus {
     /// A commit on the target has the same patch as all of the branch's
     /// changes together.
     SquashMerged,
+    /// Each commit of the branch has a commit with the same patch on the
+    /// target (what GitHub's "Rebase and merge" makes).
+    RebaseMerged,
 }
 
 /// Check if `branch` is merged into `target`.  Both are any revisions that
@@ -50,9 +53,26 @@ pub enum MergeStatus {
 ///    t1, Q and t2:
 ///
 ///      patch-id(S) == patch-id(Q)  ->  "- S"  ->  SquashMerged
-///      no commit matches           ->  "+ S"  ->  NotMerged
+///      no commit matches           ->  "+ S"  ->  check 3
 ///
 ///    S has no ref, so it stays a loose object until `git gc`.
+///
+/// 3. Rebase merge: the target has a copy of each commit of the branch,
+///    with a new hash.  When the branch has two or more commits, no single
+///    commit on the target matches S, so the squash check fails.
+///
+///          b1---b2                  branch
+///         /
+///    ----M---t1---b1'---b2'---t2    target
+///
+///    `git cherry target b2` compares b1 and b2 with t1, b1', b2' and t2.
+///    S is not used here:
+///
+///      every line is "-" ("- b1", "- b2")  ->  RebaseMerged
+///      any line is "+" ("- b1", "+ b2")    ->  NotMerged
+///
+///    A branch with one commit matches the squash check first, so it is
+///    SquashMerged; the two merges give the same target for it.
 /// ```
 pub fn check(git: &Git, branch: &str, target: &str) -> Result<MergeStatus> {
     if git.is_ancestor(branch, target)? {
@@ -62,15 +82,16 @@ pub fn check(git: &Git, branch: &str, target: &str) -> Result<MergeStatus> {
         return Ok(MergeStatus::NotMerged);
     };
     let tree = git.tree_of(branch)?;
-    if tree == git.tree_of(&base)? {
-        // The branch has commits, but together they change nothing.  No
-        // commit on the target can show that they were merged.
-        return Ok(MergeStatus::NotMerged);
+    // When the branch's commits together change nothing, no commit on the
+    // target can match them, so skip the squash check.
+    if tree != git.tree_of(&base)? {
+        let synthetic = git.commit_tree(&tree, &base)?;
+        if cherry_has_equivalent(&git.cherry(target, &synthetic)?) {
+            return Ok(MergeStatus::SquashMerged);
+        }
     }
-    let synthetic = git.commit_tree(&tree, &base)?;
-    let cherry = git.cherry(target, &synthetic)?;
-    Ok(if cherry_has_equivalent(&cherry) {
-        MergeStatus::SquashMerged
+    Ok(if cherry_all_equivalent(&git.cherry(target, branch)?) {
+        MergeStatus::RebaseMerged
     } else {
         MergeStatus::NotMerged
     })
@@ -80,6 +101,14 @@ pub fn check(git: &Git, branch: &str, target: &str) -> Result<MergeStatus> {
 /// patch: such a commit gets a `-` line, a commit with no match a `+` line.
 fn cherry_has_equivalent(cherry: &str) -> bool {
     cherry.lines().any(|line| line.starts_with('-'))
+}
+
+/// True when `git cherry` listed at least one commit, and each one has a
+/// commit with the same patch on the upstream.  `git cherry` lists no merge
+/// commits, so a branch with only merge commits is not counted.
+fn cherry_all_equivalent(cherry: &str) -> bool {
+    let mut lines = cherry.lines().peekable();
+    lines.peek().is_some() && lines.all(|line| line.starts_with('-'))
 }
 
 #[cfg(test)]
@@ -103,6 +132,19 @@ mod tests {
         // The synthetic commit is already in the upstream.  check() returns
         // RegularMerged before it gets here, but this must still be false.
         assert!(!cherry_has_equivalent(""));
+    }
+
+    #[test]
+    fn all_equivalent_needs_every_line_to_be_minus() {
+        assert!(cherry_all_equivalent(&format!("- {OID}")));
+        assert!(cherry_all_equivalent(&format!("- {OID}\n- {OID}")));
+        assert!(!cherry_all_equivalent(&format!("- {OID}\n+ {OID}")));
+        assert!(!cherry_all_equivalent(&format!("+ {OID}")));
+    }
+
+    #[test]
+    fn all_equivalent_needs_a_commit() {
+        assert!(!cherry_all_equivalent(""));
     }
 
     #[test]

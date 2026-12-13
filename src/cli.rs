@@ -17,6 +17,13 @@ pub struct Cli {
     #[arg(long, value_name = "REMOTE")]
     pub remote: Option<String>,
 
+    /// Check against this branch instead of HEAD (or, with --remote, the
+    /// remote's default branch).  <INTO> is <REMOTE>/<BRANCH>, such as
+    /// `upstream/devel`, which is fetched first, a local branch, or HEAD.
+    /// The default comes from the git config key `safe-delete.into`.
+    #[arg(long, value_name = "INTO")]
+    pub into: Option<String>,
+
     /// Do every check, but do not delete anything.
     #[arg(short = 'n', long)]
     pub dry_run: bool,

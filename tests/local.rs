@@ -349,3 +349,34 @@ fn not_a_repository_is_an_error() {
         .failure()
         .stderr(contains("error:"));
 }
+
+#[test]
+fn rebase_merged_branch_is_deleted() {
+    assert_both(
+        || {
+            let repo = Repo::new("main");
+            repo.feature_branch("main", "feature");
+            repo.commit("other.txt", "other\n", "Unrelated");
+            repo.rebase_merge("feature");
+            repo
+        },
+        "feature",
+        true,
+        "(rebase-merged into HEAD)",
+    );
+}
+
+#[test]
+fn partly_rebase_merged_branch_is_refused() {
+    assert_both(
+        || {
+            let repo = Repo::new("main");
+            repo.feature_branch("main", "feature");
+            repo.git(&["cherry-pick", "feature~1"]);
+            repo
+        },
+        "feature",
+        false,
+        "no regular, squash or rebase merge found",
+    );
+}

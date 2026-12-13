@@ -176,6 +176,17 @@ impl Repo {
         repo
     }
 
+    /// Add a second bare remote `name` (for example a fork's `upstream`)
+    /// and push `branch` to it.  Return its path.
+    pub fn add_bare_remote(&self, name: &str, branch: &str) -> PathBuf {
+        let path = self._tmp.path().join(format!("{name}.git"));
+        fs::create_dir(&path).unwrap();
+        git(&path, &["init", "--quiet", "--bare", "-b", branch]);
+        self.git(&["remote", "add", name, path.to_str().unwrap()]);
+        self.git(&["push", "--quiet", name, branch]);
+        path
+    }
+
     pub fn remote(&self) -> &Path {
         self.remote.as_deref().expect("repo has no remote")
     }
@@ -203,6 +214,12 @@ impl Repo {
     pub fn squash_merge(&self, branch: &str) {
         self.git(&["merge", "--quiet", "--squash", branch]);
         self.git(&["commit", "--quiet", "-m", &format!("Squash {branch}")]);
+    }
+
+    /// Rebase-merge `branch` into the current branch: copy each of its
+    /// commits on top, with new hashes.
+    pub fn rebase_merge(&self, branch: &str) {
+        self.git(&["cherry-pick", &format!("HEAD..{branch}")]);
     }
 
     /// Make `feature` from `base` with two commits, then go back to `base`.

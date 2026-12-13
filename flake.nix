@@ -1,5 +1,5 @@
 {
-  description = "Delete a git branch only if it is merged into HEAD (or a remote's default branch), including squash merges";
+  description = "Delete a git branch only if it is merged into HEAD (or a remote's default branch), including squash and rebase merges";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

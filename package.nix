@@ -51,7 +51,7 @@ naersk.buildPackage {
   RUSTFMT = if mode == "fmt" then nightlyRustfmt else null;
 
   meta = {
-    description = "Delete a git branch only if it is merged into HEAD (or a remote's default branch), including squash merges";
+    description = "Delete a git branch only if it is merged into HEAD (or a remote's default branch), including squash and rebase merges";
     license = lib.licenses.mit;
     mainProgram = "git-safe-delete";
   };

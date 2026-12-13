@@ -206,8 +206,18 @@ impl Git {
         Ok(parse_upstream(&out))
     }
 
+    /// The names of all remotes.
+    pub fn remotes(&self) -> Result<Vec<String>> {
+        Ok(self.run(&["remote"])?.lines().map(str::to_owned).collect())
+    }
+
     pub fn remote_exists(&self, remote: &str) -> Result<bool> {
-        Ok(self.run(&["remote"])?.lines().any(|line| line == remote))
+        Ok(self.remotes()?.iter().any(|name| name == remote))
+    }
+
+    /// The value of a config key, or `None` when it is not set.
+    pub fn config(&self, key: &str) -> Result<Option<String>> {
+        self.probe(&["config", "--get", key])
     }
 
     pub fn fetch_prune(&self, remote: &str) -> Result<()> {
