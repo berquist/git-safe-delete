@@ -2,6 +2,7 @@
   lib,
   naersk,
   git,
+  installShellFiles,
   # naersk's mode: "build" for the package, "clippy" or "fmt" for a check.
   mode ? "build",
   # Path of a nightly rustfmt binary, for the nightly-only options in
@@ -31,7 +32,16 @@ naersk.buildPackage {
   # The integration tests drive the real git binary against scratch
   # repositories.  At run time git comes from the user's PATH, so that
   # their own git configuration and credential helpers apply.
-  nativeBuildInputs = [ git ];
+  nativeBuildInputs = [
+    git
+    installShellFiles
+  ];
+
+  # `git safe-delete --help` opens this man page.
+  postInstall = lib.optionalString (mode == "build") ''
+    "$out/bin/git-safe-delete" --man-page > git-safe-delete.1
+    installManPage git-safe-delete.1
+  '';
 
   # Lint the tests too, as `cargo clippy --all-targets` does.
   cargoBuildOptions = opts: opts ++ lib.optional (mode == "clippy") "--all-targets";

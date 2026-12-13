@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+clap_mangen = "0.3"
 
 [dev-dependencies]
 assert_cmd = "2"
