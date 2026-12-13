@@ -69,9 +69,44 @@ pub fn check(git: &Git, branch: &str, target: &str) -> Result<MergeStatus> {
     }
     let synthetic = git.commit_tree(&tree, &base)?;
     let cherry = git.cherry(target, &synthetic)?;
-    Ok(if cherry.lines().any(|line| line.starts_with('-')) {
+    Ok(if cherry_has_equivalent(&cherry) {
         MergeStatus::SquashMerged
     } else {
         MergeStatus::NotMerged
     })
+}
+
+/// True when `git cherry` found a commit on the upstream with the same
+/// patch: such a commit gets a `-` line, a commit with no match a `+` line.
+fn cherry_has_equivalent(cherry: &str) -> bool {
+    cherry.lines().any(|line| line.starts_with('-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OID: &str = "5a0c310283ba78c501ec00cb6ac0695920d9b22e";
+
+    #[test]
+    fn minus_line_is_an_equivalent_commit() {
+        assert!(cherry_has_equivalent(&format!("- {OID}")));
+    }
+
+    #[test]
+    fn plus_line_is_not() {
+        assert!(!cherry_has_equivalent(&format!("+ {OID}")));
+    }
+
+    #[test]
+    fn no_output_is_not() {
+        // The synthetic commit is already in the upstream.  check() returns
+        // RegularMerged before it gets here, but this must still be false.
+        assert!(!cherry_has_equivalent(""));
+    }
+
+    #[test]
+    fn any_minus_line_counts() {
+        assert!(cherry_has_equivalent(&format!("+ {OID}\n- {OID}")));
+    }
 }

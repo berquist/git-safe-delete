@@ -162,16 +162,8 @@ impl Git {
 
     /// The path of a worktree that has `refname` checked out, if any.
     pub fn worktree_with_branch(&self, refname: &str) -> Result<Option<PathBuf>> {
-        let out = self.run(&["worktree", "list", "--porcelain"])?;
-        let mut current: Option<&str> = None;
-        for line in out.lines() {
-            if let Some(path) = line.strip_prefix("worktree ") {
-                current = Some(path);
-            } else if line.strip_prefix("branch ") == Some(refname) {
-                return Ok(current.map(PathBuf::from));
-            }
-        }
-        Ok(None)
+        let out = self.run(&["worktree", "list", "--porcelain", "-z"])?;
+        Ok(parse_worktree_with_branch(&out, refname))
     }
 
     /// The configured upstream of a local branch as (full ref, short name).
@@ -182,10 +174,7 @@ impl Git {
             "--format=%(upstream) %(upstream:short)",
             refname,
         ])?;
-        Ok(out
-            .split_once(' ')
-            .filter(|(full, _)| !full.is_empty())
-            .map(|(full, short)| (full.to_owned(), short.to_owned())))
+        Ok(parse_upstream(&out))
     }
 
     pub fn remote_exists(&self, remote: &str) -> Result<bool> {
@@ -198,14 +187,10 @@ impl Git {
 
     fn remote_head(&self, remote: &str) -> Result<Option<String>> {
         let symref = format!("refs/remotes/{remote}/HEAD");
-        let prefix = format!("refs/remotes/{remote}/");
         let Some(target) = self.probe(&["symbolic-ref", "--quiet", &symref])? else {
             return Ok(None);
         };
-        target
-            .strip_prefix(&prefix)
-            .map(|branch| Some(branch.to_owned()))
-            .ok_or_else(|| anyhow!("`{symref}` points outside `{prefix}`: {target}"))
+        parse_remote_head(remote, &target).map(Some)
     }
 
     /// The default branch of `remote`, from `refs/remotes/<remote>/HEAD`.
@@ -230,5 +215,216 @@ impl Git {
     pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
         let refname = format!("refs/heads/{branch}");
         self.run_attached(&["push", remote, "--delete", &refname])
+    }
+}
+
+/// The path of the worktree that has `refname` checked out, from the output
+/// of `git worktree list --porcelain -z`.  Each field ends with a NUL and
+/// each record ends with an empty field.  With `-z`, git does not quote the
+/// paths, and a path can contain a newline.
+fn parse_worktree_with_branch(porcelain: &str, refname: &str) -> Option<PathBuf> {
+    let mut current: Option<&str> = None;
+    for field in porcelain.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            current = Some(path);
+        } else if field.is_empty() {
+            current = None;
+        } else if field.strip_prefix("branch ") == Some(refname) {
+            return current.map(PathBuf::from);
+        }
+    }
+    None
+}
+
+/// The upstream as (full ref, short name), from the trimmed output of
+/// `git for-each-ref --format='%(upstream) %(upstream:short)'`.  Without an
+/// upstream, git prints only the space, which the trim removes.
+fn parse_upstream(out: &str) -> Option<(String, String)> {
+    out.split_once(' ')
+        .filter(|(full, _)| !full.is_empty())
+        .map(|(full, short)| (full.to_owned(), short.to_owned()))
+}
+
+/// The branch name from the target of `refs/remotes/<remote>/HEAD`.
+fn parse_remote_head(remote: &str, target: &str) -> Result<String> {
+    let prefix = format!("refs/remotes/{remote}/");
+    target
+        .strip_prefix(&prefix)
+        .filter(|branch| !branch.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("`refs/remotes/{remote}/HEAD` points outside `{prefix}`: {target}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Output of `git worktree list --porcelain -z`, made from one record per
+    /// slice of fields.
+    fn porcelain(records: &[&[&str]]) -> String {
+        records
+            .iter()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|field| format!("{field}\0"))
+                    .collect::<String>()
+                    + "\0"
+            })
+            .collect()
+    }
+
+    const OID: &str = "HEAD 5a0c310283ba78c501ec00cb6ac0695920d9b22e";
+
+    #[test]
+    fn worktree_is_found_by_branch() {
+        let out = porcelain(&[
+            &["worktree /repo", OID, "branch refs/heads/main"],
+            &["worktree /wt/feature", OID, "branch refs/heads/feature"],
+        ]);
+        assert_eq!(
+            parse_worktree_with_branch(&out, "refs/heads/feature"),
+            Some(PathBuf::from("/wt/feature"))
+        );
+        assert_eq!(
+            parse_worktree_with_branch(&out, "refs/heads/main"),
+            Some(PathBuf::from("/repo"))
+        );
+    }
+
+    #[test]
+    fn worktree_is_not_found_for_other_branch() {
+        let out = porcelain(&[&["worktree /repo", OID, "branch refs/heads/main"]]);
+        assert_eq!(parse_worktree_with_branch(&out, "refs/heads/feature"), None);
+        assert_eq!(parse_worktree_with_branch("", "refs/heads/main"), None);
+    }
+
+    #[test]
+    fn worktree_branch_must_match_the_full_ref() {
+        let out = porcelain(&[&["worktree /repo", OID, "branch refs/heads/feature/x"]]);
+        assert_eq!(parse_worktree_with_branch(&out, "refs/heads/feature"), None);
+    }
+
+    #[test]
+    fn worktree_path_with_newline_and_spaces() {
+        let out = porcelain(&[
+            &["worktree /repo", OID, "branch refs/heads/main"],
+            &["worktree /wt/a\nb c ", OID, "branch refs/heads/feature"],
+        ]);
+        assert_eq!(
+            parse_worktree_with_branch(&out, "refs/heads/feature"),
+            Some(PathBuf::from("/wt/a\nb c "))
+        );
+    }
+
+    #[test]
+    fn worktree_path_with_non_ascii_is_not_quoted() {
+        let out = porcelain(&[&["worktree /wt/é dir", OID, "branch refs/heads/feature"]]);
+        assert_eq!(
+            parse_worktree_with_branch(&out, "refs/heads/feature"),
+            Some(PathBuf::from("/wt/é dir"))
+        );
+    }
+
+    #[test]
+    fn worktree_detached_bare_and_locked_records_are_skipped() {
+        let out = porcelain(&[
+            &["worktree /bare", "bare"],
+            &["worktree /wt/det", OID, "detached", "locked reason"],
+            &[
+                "worktree /wt/feature",
+                OID,
+                "branch refs/heads/feature",
+                "prunable gitdir file points to non-existent location",
+            ],
+        ]);
+        assert_eq!(
+            parse_worktree_with_branch(&out, "refs/heads/feature"),
+            Some(PathBuf::from("/wt/feature"))
+        );
+    }
+
+    #[test]
+    fn worktree_lock_reason_cannot_fake_a_branch() {
+        // With -z, a lock reason with a newline stays in one field.
+        let out = porcelain(&[&[
+            "worktree /wt/det",
+            OID,
+            "detached",
+            "locked x\nbranch refs/heads/feature",
+        ]]);
+        assert_eq!(parse_worktree_with_branch(&out, "refs/heads/feature"), None);
+    }
+
+    #[test]
+    fn worktree_branch_without_worktree_line_is_none() {
+        assert_eq!(
+            parse_worktree_with_branch("branch refs/heads/feature\0\0", "refs/heads/feature"),
+            None
+        );
+    }
+
+    #[test]
+    fn upstream_on_a_remote() {
+        assert_eq!(
+            parse_upstream("refs/remotes/origin/main origin/main"),
+            Some((
+                "refs/remotes/origin/main".to_owned(),
+                "origin/main".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn upstream_that_is_a_local_branch() {
+        // `git branch --track feature main` (branch.feature.remote = .)
+        assert_eq!(
+            parse_upstream("refs/heads/main main"),
+            Some(("refs/heads/main".to_owned(), "main".to_owned()))
+        );
+    }
+
+    #[test]
+    fn no_upstream() {
+        assert_eq!(parse_upstream(""), None);
+        // The same output without the trim.
+        assert_eq!(parse_upstream(" "), None);
+    }
+
+    #[test]
+    fn remote_head_is_the_branch_name() {
+        assert_eq!(
+            parse_remote_head("origin", "refs/remotes/origin/main").unwrap(),
+            "main"
+        );
+    }
+
+    #[test]
+    fn remote_head_branch_can_have_slashes() {
+        assert_eq!(
+            parse_remote_head("origin", "refs/remotes/origin/release/2.0").unwrap(),
+            "release/2.0"
+        );
+    }
+
+    #[test]
+    fn remote_head_remote_can_have_slashes() {
+        assert_eq!(
+            parse_remote_head("up/stream", "refs/remotes/up/stream/main").unwrap(),
+            "main"
+        );
+    }
+
+    #[test]
+    fn remote_head_of_a_different_remote_is_an_error() {
+        // "origin" is a prefix of "origin-fork", but not a path prefix.
+        let err = parse_remote_head("origin", "refs/remotes/origin-fork/main").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("points outside `refs/remotes/origin/`"),
+            "{err}"
+        );
+        assert!(parse_remote_head("origin", "refs/heads/main").is_err());
+        assert!(parse_remote_head("origin", "refs/remotes/origin/").is_err());
     }
 }

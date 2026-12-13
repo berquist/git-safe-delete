@@ -241,6 +241,27 @@ fn branch_checked_out_in_other_worktree_is_refused() {
 }
 
 #[test]
+fn worktree_path_with_newline_is_shown_in_full() {
+    let repo = Repo::new("main");
+    repo.feature_branch("main", "feature");
+    repo.git(&["merge", "--quiet", "--ff-only", "feature"]);
+    let other = repo.work.with_file_name("other\nworktree");
+    repo.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        other.to_str().unwrap(),
+        "feature",
+    ]);
+    repo.bin()
+        .args(["-n", "feature"])
+        .assert()
+        .failure()
+        .stderr(contains(format!("is checked out at '{}'", other.display())));
+    assert!(repo.has_branch("feature"));
+}
+
+#[test]
 fn branch_identical_to_head_is_deleted() {
     assert_both(
         || {
